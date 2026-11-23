@@ -48,7 +48,7 @@ import sys
 import threading
 import time
 import webbrowser
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 
 __version__ = "0.3.0"
@@ -156,6 +156,32 @@ def codex_home() -> Path:
 
 def codex_sessions_dir() -> Path:
     return codex_home() / "sessions"
+
+
+def agy_gemini_dir() -> Path:
+    return Path(os.environ.get("AGY_HOME") or (Path.home() / ".gemini"))
+
+
+def agy_brain_dirs():
+    """[(surface_label, brain_dir)] across Antigravity CLI, app and IDE."""
+    root = agy_gemini_dir()
+    out = []
+    if (root / "brain").is_dir():
+        out.append((root.name or "antigravity", root / "brain"))
+    for name in ("antigravity-cli", "antigravity", "antigravity-ide"):
+        d = root / name / "brain"
+        if d.is_dir():
+            out.append((name, d))
+    return out
+
+
+def agy_full_path(path: Path) -> Path:
+    """Prefer transcript_full.jsonl beside an Antigravity compact transcript.jsonl."""
+    if path.name == "transcript.jsonl":
+        full = path.parent / "transcript_full.jsonl"
+        if full.is_file():
+            return full
+    return path
 
 
 def text_of(content) -> str:
@@ -338,8 +364,41 @@ def parse_price(text):
 
 # --------------------------------------------------------------------------- discovery
 
+_AGY_STEP_TYPES = {
+    "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE", "CONVERSATION_HISTORY",
+    "CHECKPOINT", "VIEW_FILE", "LIST_DIRECTORY", "RUN_COMMAND", "CODE_ACTION",
+}
+_AGY_TOOL_STEPS = {"GENERIC", "VIEW_FILE", "LIST_DIRECTORY", "RUN_COMMAND", "CODE_ACTION"}
+_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+_CREATED_HDR_RE = re.compile(r"^Created At:\s*(.+)$", re.M)
+_COMPLETED_HDR_RE = re.compile(r"^Completed At:\s*(.+)$", re.M)
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+_AGY_LABEL_KEYS = (
+    "CommandLine", "command", "cmd", "Path", "file_path", "path", "ScriptPath",
+    "Target", "pattern", "Query", "query", "Url", "Uri", "url", "ToolName",
+    "TypeName", "Role", "Recipient", "toolSummary", "Prompt", "prompt",
+    "Description", "description", "Message", "message", "Content", "content",
+)
+
+
+def _agy_session_id(source) -> str | None:
+    if not source:
+        return None
+    parts = Path(source).parts
+    if len(parts) >= 4 and parts[-2] == "logs" and parts[-3] == ".system_generated":
+        return parts[-4]
+    return None
+
+
+def _agy_prompt_label(content: str, limit: int = 140) -> str:
+    if not isinstance(content, str) or not content:
+        return ""
+    m = _USER_REQ_RE.search(content)
+    return clean_prompt(m.group(1) if m else content, limit)
+
+
 def iter_sessions():
-    """Claude Code, Codex CLI and pi sessions on this machine, newest first."""
+    """Claude Code, Codex CLI, Antigravity and pi sessions on this machine, newest first."""
     found = []
     root = projects_dir()
     if root.is_dir():
@@ -379,6 +438,22 @@ def iter_sessions():
             project = Path(cwd).name if isinstance(cwd, str) and cwd else f.parent.name
             found.append({"path": f, "fmt": "codex", "project": project, "session_id": sid,
                           "size": st.st_size, "mtime": st.st_mtime})
+    for surface, broot in agy_brain_dirs():
+        for conv in sorted(broot.iterdir()):
+            if not conv.is_dir():
+                continue
+            logs = conv / ".system_generated" / "logs"
+            f = logs / "transcript.jsonl"
+            if not f.is_file():
+                f = logs / "transcript_full.jsonl"
+            if not f.is_file():
+                continue
+            try:
+                st = agy_full_path(f).stat()
+            except OSError:
+                continue
+            found.append({"path": f, "fmt": "agy", "project": surface, "session_id": conv.name,
+                          "size": st.st_size, "mtime": st.st_mtime})
     found.sort(key=lambda s: s["mtime"], reverse=True)
     return found
 
@@ -388,8 +463,16 @@ def detect_format(entries, path=None) -> str:
         if isinstance(e, dict) and e.get("type") == "session_meta" and isinstance(e.get("payload"), dict) \
                 and e["payload"].get("id"):
             return "codex"
-    if path and ".pi" in str(path).split(os.sep):
-        return "pi"
+    for e in entries[:20]:
+        if isinstance(e, dict) and "step_index" in e and e.get("source") in ("USER_EXPLICIT", "MODEL", "SYSTEM") \
+                and e.get("type") in _AGY_STEP_TYPES:
+            return "agy"
+    if path:
+        parts = Path(path).parts
+        if ".system_generated" in parts and "brain" in parts:
+            return "agy"
+        if ".pi" in str(path).split(os.sep):
+            return "pi"
     for e in entries[:5]:
         if isinstance(e, dict) and e.get("type") == "session" and "cwd" in e and "id" in e:
             return "pi"
@@ -473,6 +556,10 @@ def first_prompt(path: Path, max_lines: int = 400) -> str:
                         if txt and codex_turn:
                             return txt
                         codex_fallback = codex_fallback or txt
+                if e.get("type") == "USER_INPUT":
+                    txt = _agy_prompt_label(e.get("content") or "", 90)
+                    if txt:
+                        return txt
                 if e.get("type") == "message" and isinstance(e.get("message"), dict) and e["message"].get("role") == "user":
                     txt = clean_prompt(text_of(e["message"].get("content")), 90)
                     if txt:
@@ -520,6 +607,35 @@ def subagent_files(session_path: Path):
     return sorted(f for f in side.rglob("*.jsonl") if f.is_file())
 
 
+def agy_subagent_files(session_path: Path, entries):
+    """Sibling Antigravity brain transcripts spawned via invoke_subagent."""
+    sid = _agy_session_id(session_path)
+    if not sid:
+        return []
+    brain = session_path.parent.parent.parent.parent
+    if not brain.is_dir():
+        return []
+    found, seen = [], {sid}
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict) or e.get("type") != "PLANNER_RESPONSE":
+            continue
+        tcs = e.get("tool_calls") or []
+        for j, tc in enumerate(tcs):
+            if not isinstance(tc, dict) or tc.get("name") != "invoke_subagent":
+                continue
+            step = entries[i + 1 + j] if i + 1 + j < len(entries) and isinstance(entries[i + 1 + j], dict) else {}
+            for sub_id in _UUID_RE.findall(str(step.get("content") or "")):
+                if sub_id in seen:
+                    continue
+                cand = brain / sub_id / ".system_generated" / "logs" / "transcript.jsonl"
+                if not cand.is_file():
+                    cand = brain / sub_id / ".system_generated" / "logs" / "transcript_full.jsonl"
+                if cand.is_file():
+                    seen.add(sub_id)
+                    found.append((sub_id[:8], cand))
+    return found
+
+
 # --------------------------------------------------------------------------- reader
 
 class TranscriptReader:
@@ -527,6 +643,7 @@ class TranscriptReader:
 
     def __init__(self, path):
         self.path = Path(path)
+        self._read_path = agy_full_path(self.path)
         self.offset = 0
         self.buf = b""
         self.entries = []
@@ -534,15 +651,18 @@ class TranscriptReader:
         self.mtime = 0.0
 
     def refresh(self) -> bool:
+        target = agy_full_path(self.path)
+        if target != self._read_path:
+            self._read_path, self.offset, self.buf, self.entries = target, 0, b"", []
         try:
-            st = self.path.stat()
+            st = target.stat()
         except OSError:
             return False
         if st.st_size < self.offset:
             self.offset, self.buf, self.entries = 0, b"", []
         if st.st_size == self.offset:
             return False
-        with open(self.path, "rb") as fh:
+        with open(target, "rb") as fh:
             fh.seek(self.offset)
             chunk = fh.read()
             self.offset = fh.tell()
@@ -589,6 +709,7 @@ ADAPTER_META = {
     "claude": {"agent": "claude-code", "agent_label": "Claude Code", "cli_label": "Claude Code"},
     "codex": {"agent": "codex", "agent_label": "Codex CLI", "cli_label": "Codex CLI"},
     "pi": {"agent": "pi", "agent_label": "pi", "cli_label": "pi"},
+    "agy": {"agent": "agy", "agent_label": "Antigravity", "cli_label": "Antigravity"},
 }
 
 
@@ -1547,6 +1668,248 @@ def _scan_codex(entries, sub: bool, ctx: dict, stream: str = "main"):
     ctx["open_tools"].extend(pending_tools.values())
 
 
+def _agy_unwrap(value):
+    if isinstance(value, str) and len(value) >= 2 and value[0] in ('"', "{", "["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _agy_tool_label(inp) -> str:
+    if not isinstance(inp, dict):
+        return ""
+    for key in _AGY_LABEL_KEYS:
+        val = _agy_unwrap(inp.get(key))
+        if isinstance(val, str) and val.strip():
+            return val.strip().splitlines()[0][:140]
+    return ""
+
+
+def _agy_tool_times(content: str):
+    if not isinstance(content, str) or not content:
+        return None, None
+    head = "\n".join(content.splitlines()[:6])
+    mc = _CREATED_HDR_RE.search(head)
+    md = _COMPLETED_HDR_RE.search(head)
+    return (parse_ts(mc.group(1)) if mc else None,
+            parse_ts(md.group(1)) if md else None)
+
+
+def _scan_agy(entries, sub: bool, ctx: dict, stream: str = "main", *,
+              source: str = "", source_mtime=None):
+    """One pass over an Antigravity (agy) transcript.jsonl / transcript_full.jsonl."""
+    meta = ctx["meta"]
+    ctx["n_entries"] += len(entries)
+    if not sub:
+        _set_adapter_meta(meta, "agy")
+        sid = _agy_session_id(source)
+        if sid:
+            meta.setdefault("session_id", sid)
+
+    pending_model = None
+    pending_tools = deque()
+    trailing_tools = []
+    last_any_ts = None
+    last_metered_window = None
+
+    for idx, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        kind = e.get("type")
+        ts = parse_ts(e.get("created_at") or e.get("timestamp"))
+        if not sub:
+            for src_key in ("conversation_id", "session_id"):
+                if "session_id" not in meta and e.get(src_key):
+                    meta["session_id"] = e[src_key]
+
+        if kind == "USER_INPUT":
+            # A finished turn's final call must not stretch across user wait time.
+            if pending_model is not None:
+                pending_model["_needs_t1"] = False
+                pending_model = None
+            for tc in trailing_tools:
+                tc["_needs_t1"] = False
+            trailing_tools.clear()
+            while pending_tools:
+                old_tc = pending_tools.popleft()
+                if old_tc["t1"] is None:
+                    old_tc["t1"] = old_tc["t0"]
+        elif ts is not None:
+            if pending_model is not None and pending_model.get("_needs_t1"):
+                pending_model["t1"] = max(pending_model["t1"], ts) if pending_model["t1"] is not None else ts
+                pending_model["_needs_t1"] = False
+            if kind not in _AGY_TOOL_STEPS:
+                for tc in trailing_tools:
+                    if tc.get("_needs_t1") and tc["t0"] is not None:
+                        tc["t1"] = max(tc["t0"], ts)
+                        tc["_needs_t1"] = False
+                trailing_tools.clear()
+
+        step_end_ts = ts
+        if kind == "USER_INPUT":
+            content = e.get("content") or ""
+            label = _agy_prompt_label(content)
+            media = e.get("media") if isinstance(e.get("media"), list) else []
+            if not sub:
+                if label or content.strip():
+                    ctx["prompts"].append({"k": "p", "t0": ts, "t1": ts,
+                                           "l": label or clean_prompt(content), "ch": len(content)})
+                    _item(ctx, idx, ts, "prompt", None, len(content))
+                for m_item in media:
+                    if isinstance(m_item, dict) and str(m_item.get("mime_type") or "").startswith("image/"):
+                        _item(ctx, idx, ts, "image", "user", 0, 1000)
+
+        elif kind == "CHECKPOINT":
+            summary = e.get("content") or ""
+            t0 = last_any_ts if last_any_ts is not None else ts
+            lbl = "compaction" + (f" · {fmt_tokens(last_metered_window)} tokens before"
+                                  if last_metered_window else "")
+            ctx["compact_events"].append({"t0": t0, "t1": ts, "idx": idx,
+                                          "pre": last_metered_window, "label": lbl})
+            if not sub:
+                _item(ctx, idx, ts, "compaction", None, len(summary))
+
+        elif kind in ("SYSTEM_MESSAGE", "CONVERSATION_HISTORY"):
+            content = e.get("content") or ""
+            if not sub and content:
+                _item(ctx, idx, ts, "attach", kind.lower(), len(content))
+
+        elif kind == "PLANNER_RESPONSE":
+            while pending_tools:
+                old_tc = pending_tools.popleft()
+                if old_tc["t1"] is None:
+                    old_tc["t1"] = (ts if ts is not None and old_tc["t0"] is not None and ts >= old_tc["t0"]
+                                    else old_tc["t0"])
+            has_usage = any(e.get(k) is not None for k in ("input_tokens", "cache_read_tokens", "output_tokens"))
+            usage = None
+            if has_usage:
+                inp = int(e.get("input_tokens") or 0)
+                cr = int(e.get("cache_read_tokens") or 0)
+                out = int(e.get("output_tokens") or 0)
+                usage = {"input_tokens": inp, "cache_read_input_tokens": cr, "output_tokens": out}
+                if not sub and (inp + cr) > 0:
+                    last_metered_window = inp + cr
+            thinking = e.get("thinking") or ""
+            text = e.get("content") or ""
+            raw_tcs = e.get("tool_calls") if isinstance(e.get("tool_calls"), list) else []
+            is_err = e.get("status") == "ERROR"
+            stop = "error" if is_err else ("tool_use" if raw_tcs else "end_turn")
+            call = {
+                "k": "m", "rid": f"{stream}:{e.get('step_index', idx)}",
+                "t0": ts, "t1": ts, "blocks": [],
+                "usage": usage, "model": e.get("model"), "sub": int(sub),
+                "err": int(is_err), "stop": stop,
+                "think_chars": len(thinking), "text_chars": len(text),
+                "tool_in_chars": 0, "tools": [], "stream": stream, "idx": idx,
+                "fmt": "agy", "_needs_t1": True,
+            }
+            if is_err:
+                ctx["errors"].append({"k": "e", "t0": ts, "t1": ts, "sub": int(sub),
+                                      "l": clean_prompt(text or "planner error", 160)})
+            if thinking:
+                call["blocks"].append((None, "thinking"))
+            if text:
+                call["blocks"].append((None, "text"))
+                if not sub:
+                    _item(ctx, idx, ts, "assistant", None, len(text))
+            for j, b in enumerate(raw_tcs):
+                if not isinstance(b, dict):
+                    continue
+                name = b.get("name") or "tool"
+                args = b.get("args")
+                in_ch = len(json.dumps(args, ensure_ascii=False)) if args is not None else 0
+                call["tool_in_chars"] += in_ch
+                call["tools"].append(name)
+                call["blocks"].append((None, "tool_use"))
+                tc = {"k": "t", "n": name, "t0": None, "t1": None, "l": _agy_tool_label(args),
+                      "sub": int(sub), "err": 0, "ch": 0, "id": f"{call['rid']}:t{j}",
+                      "open": 0, "idx": idx, "in_ch": in_ch, "_args": args}
+                pending_tools.append(tc)
+                ctx["tools"].append(tc)
+                if not sub:
+                    _item(ctx, idx, ts, "tool_input", name, in_ch)
+            ctx["models"].append(call)
+            pending_model = call
+
+        elif kind in _AGY_TOOL_STEPS:
+            content = e.get("content") or ""
+            c_ts, d_ts = _agy_tool_times(content)
+            tc = pending_tools.popleft() if pending_tools else None
+            t0 = c_ts if c_ts is not None else ts
+            if tc is None:
+                name = kind.lower()
+                first_line = content.splitlines()[0] if content else ""
+                tc = {"k": "t", "n": name, "t0": t0, "t1": None,
+                      "l": clean_prompt(first_line, 140), "sub": int(sub),
+                      "err": 0, "ch": 0, "id": f"{stream}:{idx}", "open": 0,
+                      "idx": idx, "in_ch": 0}
+                ctx["tools"].append(tc)
+            else:
+                name = tc["n"]
+                tc["t0"] = t0
+            running = e.get("status") == "RUNNING"
+            failed = bool(e.get("status") == "ERROR" or e.get("error")
+                          or (e.get("exit_code") not in (None, 0)))
+            chars = len(content)
+            media = e.get("media") if isinstance(e.get("media"), list) else []
+            img_tok = sum(1000 for m_item in media
+                          if isinstance(m_item, dict) and str(m_item.get("mime_type") or "").startswith("image/"))
+            ctx["tool_chars"] += chars
+            tc["err"] = int(failed)
+            tc["ch"] = chars
+            tc["img"] = img_tok
+            if not sub:
+                _item(ctx, idx, t0, "tool_result", name, chars, 0)
+                if img_tok:
+                    _item(ctx, idx, t0, "image", name, 0, img_tok)
+            if running:
+                tc["t1"] = None
+                ctx["open_tools"].append(tc)
+            elif d_ts is not None:
+                tc["t1"] = max(t0, d_ts) if t0 is not None else d_ts
+                step_end_ts = tc["t1"]
+            else:
+                tc["t1"] = t0
+                tc["_needs_t1"] = True
+                trailing_tools.append(tc)
+            done_at = tc["t1"] if tc["t1"] is not None else ts
+            if not running and done_at is not None:
+                raw_args = tc.get("_args")
+                detail = (json.dumps({k: _agy_unwrap(v) for k, v in raw_args.items()},
+                                     ensure_ascii=False, indent=2)
+                          if isinstance(raw_args, dict) else "")
+                ctx["tool_details"].append({
+                    "id": tc["id"], "name": name, "label": tc["l"],
+                    "detail": detail[:2000], "truncated": len(detail) > 2000,
+                    "completed_at": done_at,
+                    "duration_s": max(0.0, done_at - t0) if t0 is not None else None,
+                    "status": "failed" if failed else "done",
+                    "exit_code": e.get("exit_code"), "output_chars": chars,
+                    "source": "transcript step", "sub": int(sub), "stream": stream,
+                })
+
+        for cand_ts in (ts, step_end_ts):
+            if cand_ts is not None:
+                last_any_ts = cand_ts if last_any_ts is None else max(last_any_ts, cand_ts)
+
+    if pending_model is not None and pending_model.get("_needs_t1"):
+        t0 = pending_model.get("t0")
+        if source_mtime is not None and t0 is not None and t0 <= source_mtime <= t0 + 600:
+            pending_model["t1"] = max(pending_model["t1"], source_mtime)
+        pending_model["_needs_t1"] = False
+    for tc in pending_tools:
+        if tc["t0"] is None:
+            tc["t0"] = pending_model["t1"] if pending_model is not None else last_any_ts
+        ctx["open_tools"].append(tc)
+    for call in ctx["models"]:
+        call.pop("_needs_t1", None)
+    for tc in ctx["tools"]:
+        tc.pop("_needs_t1", None)
+        tc.pop("_args", None)
+
+
 def _usage_numbers(call):
     u = call.get("usage") or {}
     if call.get("fmt") == "codex":
@@ -1579,7 +1942,8 @@ def _usage_numbers(call):
     if think_reported:
         think = int(think)
     else:
-        total_chars = call["think_chars"] + call["text_chars"]
+        vis_chars = call["text_chars"] + (call.get("tool_in_chars", 0) if call.get("fmt") == "agy" else 0)
+        total_chars = call["think_chars"] + vis_chars
         think = int(round(out * call["think_chars"] / total_chars)) if total_chars else 0
     cc1h = int(((u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")) or 0)
     return inp, cc, cr, out, max(0, min(out, think)), think_reported, cc1h
@@ -1722,7 +2086,8 @@ def auto_window(models, override):
     mx = 0
     for c in models:
         mx = max(mx, c["_in"] + c["_cc"] + c["_cr"])
-        if "[1m]" in (c.get("model") or ""):
+        mname = str(c.get("model") or "").lower()
+        if "[1m]" in mname or mname.startswith("gemini-"):
             return LARGE_WINDOW
     return LARGE_WINDOW if mx > DEFAULT_WINDOW else DEFAULT_WINDOW
 
@@ -2137,17 +2502,27 @@ def _tool_loading(ctx, main, cpt, read_mult, base):
 # --------------------------------------------------------------------------- analysis
 
 def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, live=False,
-            source="", now=None, poll_ms=2500, fmt=None, price=None):
+            source="", now=None, poll_ms=2500, fmt=None, price=None, source_mtime=None):
     now = now or time.time()
     fmt = fmt or detect_format(main_entries, source)
-    scanners = {"claude": _scan_claude, "codex": _scan_codex, "pi": _scan_pi}
+    scanners = {"claude": _scan_claude, "codex": _scan_codex, "pi": _scan_pi, "agy": _scan_agy}
     if fmt not in scanners:
         raise SystemExit(f"unknown transcript format: {fmt}")
     scan = scanners[fmt]
     ctx = _new_ctx()
-    scan(main_entries, False, ctx, "main")
-    for name, entries in sub_streams:
-        scan(entries, True, ctx, name)
+    if fmt == "agy":
+        if source_mtime is None and source:
+            try:
+                source_mtime = agy_full_path(Path(source)).stat().st_mtime
+            except OSError:
+                source_mtime = None
+        scan(main_entries, False, ctx, "main", source=source, source_mtime=source_mtime)
+        for name, entries in sub_streams:
+            scan(entries, True, ctx, name, source=name)
+    else:
+        scan(main_entries, False, ctx, "main")
+        for name, entries in sub_streams:
+            scan(entries, True, ctx, name)
 
     # Timestamped output is observed activity even if an interrupted request never
     # receives confirmed usage. Retain it in static, live and fleet timelines alike.
@@ -2158,10 +2533,10 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
         c["_in"], c["_cc"], c["_cr"], c["_out"], c["_think"], c["_think_rep"], c["_cc1h"] = _usage_numbers(c)
         tks = [b[0] for b in c["blocks"] if b[1] == "thinking" and b[0] is not None]
         c["_think_end"] = max(tks) if tks else None
-    # Missing/provisional Codex usage must not replace the last measured context window
-    # or enter token, cost and ledger accounting, whether or not the session is live.
+    # Missing/provisional Codex or legacy unmetered Antigravity usage must not replace the last
+    # measured context window or enter token, cost and ledger accounting, whether or not live.
     metered_models = [c for c in models if isinstance(c.get("usage"), dict)] \
-        if fmt == "codex" else models
+        if fmt in ("codex", "agy") else models
     for c in models:
         if not c["sub"] and c["_think"] > 0:
             _item(ctx, c["idx"], c["t1"], "thinking", None, 0, c["_think"], {"transient": True})
@@ -2179,12 +2554,12 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
     else:
         for e in main_entries:
             if isinstance(e, dict):
-                ts = parse_ts(e.get("timestamp"))
+                ts = parse_ts(e.get("timestamp") or e.get("created_at"))
                 if ts is not None:
                     stamps.append(ts)
                     break
     if not stamps:
-        raise SystemExit("no timestamped entries found; is this a Claude Code, Codex CLI or pi transcript?")
+        raise SystemExit("no timestamped entries found; is this a Claude Code, Codex CLI, Antigravity or pi transcript?")
     t_start = min(stamps)
     t_end = max(stamps)
     if live:
@@ -2224,7 +2599,7 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
     compactions.sort(key=lambda c: c["t0"])
 
     tg, phase_method = _phase_split(metered_models)
-    unmetered_models = [c for c in models if fmt == "codex" and not isinstance(c.get("usage"), dict)]
+    unmetered_models = [c for c in models if fmt in ("codex", "agy") and not isinstance(c.get("usage"), dict)]
     if unmetered_models:
         # With no token counts, fall back to observed block boundaries. Applying a
         # fitted decode rate to placeholder zero tokens would invent all-prefill time.
@@ -2341,14 +2716,15 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
         if cost["pricing"]["long_context_requests"]:
             pricing_note += (f" The documented >{OPENAI_LONG_CONTEXT_THRESHOLD // 1000}K input surcharge was "
                              f"applied to {cost['pricing']['long_context_requests']} request(s).")
-    elif fmt == "codex" and not metered_models:
+    elif fmt in ("codex", "agy") and not metered_models:
         pricing_note = "No confirmed token usage yet; dollar cost omitted."
     else:
         names = ", ".join(model_names) or "this model"
         pricing_note = f"No cited public API price is configured for {names}; dollar cost omitted."
 
     if unmetered_models:
-        pricing_note += (f" {len(unmetered_models)} observed Codex call(s) have no confirmed usage; "
+        obs_label = "Codex" if fmt == "codex" else ADAPTER_META[fmt]["agent_label"]
+        pricing_note += (f" {len(unmetered_models)} observed {obs_label} call(s) have no confirmed usage; "
                          "token and cost totals cover confirmed calls only. Their prefill/decode "
                          "split is not separable; throughput covers confirmed calls only.")
 
@@ -2573,7 +2949,8 @@ def fleet_payload(limit=30, price=None, context_window=None, now=None, cache=Non
             reader.refresh()
             try:
                 p = analyze(reader.entries, [], source=key, fmt=s["fmt"], price=price,
-                            context_window=context_window, live=False, now=now)
+                            context_window=context_window, live=False, now=now,
+                            source_mtime=reader.mtime or s["mtime"])
             except SystemExit:
                 continue
             entry = {"mtime": s["mtime"], "payload": p}
@@ -2604,6 +2981,7 @@ def fleet_payload(limit=30, price=None, context_window=None, now=None, cache=Non
             "sources": [
                 {"fmt": "claude", "label": ADAPTER_META["claude"]["agent_label"], "path": str(projects_dir())},
                 {"fmt": "codex", "label": ADAPTER_META["codex"]["agent_label"], "path": str(codex_sessions_dir())},
+                {"fmt": "agy", "label": ADAPTER_META["agy"]["agent_label"], "path": str(agy_gemini_dir())},
                 {"fmt": "pi", "label": ADAPTER_META["pi"]["agent_label"], "path": str(pi_sessions_dir())},
             ]}
 
@@ -2637,11 +3015,18 @@ def load_streams(session_path: Path, include_subagents: bool):
     reader = TranscriptReader(session_path)
     reader.refresh()
     subs = []
-    if include_subagents and detect_format(reader.entries, session_path) == "claude":
-        for f in subagent_files(session_path):
-            r = TranscriptReader(f)
-            r.refresh()
-            subs.append((f.stem, r))
+    if include_subagents:
+        fmt = detect_format(reader.entries, session_path)
+        if fmt == "claude":
+            for f in subagent_files(session_path):
+                r = TranscriptReader(f)
+                r.refresh()
+                subs.append((f.stem, r))
+        elif fmt == "agy":
+            for name, f in agy_subagent_files(session_path, reader.entries):
+                r = TranscriptReader(f)
+                r.refresh()
+                subs.append((name, r))
     return reader, subs
 
 
@@ -2650,7 +3035,8 @@ def build_payload(reader, subs, args, live=False, now=None):
                    title=args.title, context_window=args.context_window, live=live,
                    source=str(reader.path), now=now, poll_ms=int(getattr(args, "interval", 2.5) * 1000),
                    fmt=(None if getattr(args, "format", "auto") == "auto" else args.format),
-                   price=parse_price(getattr(args, "price", None)))
+                   price=parse_price(getattr(args, "price", None)),
+                   source_mtime=reader.mtime or None)
 
 
 # --------------------------------------------------------------------------- commands
@@ -3008,10 +3394,10 @@ def main(argv=None):
     common.add_argument("--context-window", type=int, default=None,
                         help="context window in tokens for the fill ring (default: auto, 200k or 1M)")
     common.add_argument("--no-subagents", action="store_true", help="ignore subagent transcripts")
-    common.add_argument("--format", choices=["auto", "claude", "codex", "pi"], default="auto")
+    common.add_argument("--format", choices=["auto", "claude", "codex", "pi", "agy"], default="auto")
     common.add_argument("--price", help="IN,OUT[,READ_MULT,WRITE5M_MULT,WRITE1H_MULT] in $/M tokens; default: built-in table")
 
-    p = sub.add_parser("list", help="list Claude Code, Codex CLI and pi sessions, newest first")
+    p = sub.add_parser("list", help="list Claude Code, Codex CLI, Antigravity and pi sessions, newest first")
     p.add_argument("-n", type=int, default=20, help="how many to show")
     p.set_defaults(fn=cmd_list)
 

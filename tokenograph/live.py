@@ -20,6 +20,12 @@ def snapshot(entries, source, now=None):
     usage_at = base + models[-1]["t1"] if models else None
     turn_start, active, limits = None, None, None
     for entry in entries:
+        if entry.get("type") == "USER_INPUT":
+            turn_start, active = parse_ts(entry.get("created_at") or entry.get("timestamp")), True
+            continue
+        if entry.get("type") == "PLANNER_RESPONSE":
+            active = bool(entry.get("tool_calls")) or entry.get("status") == "RUNNING"
+            continue
         payload = entry.get("payload") or {}
         if entry.get("type") != "event_msg":
             continue

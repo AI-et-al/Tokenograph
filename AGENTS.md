@@ -113,6 +113,20 @@ Codex CLI rollouts, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`:
   `response_item` user content as the ledger-sized fallback. In legacy resumed rollouts,
   ignore replayed history before the latest `task_started` marker.
 
+Antigravity (`agy`) transcripts, `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript.jsonl`:
+
+- `transcript.jsonl` truncates large fields (`truncated_fields`); `transcript_full.jsonl`
+  beside it is written atomically at full length and preferred by `TranscriptReader`.
+- `PLANNER_RESPONSE.created_at` is the call start (`t0`). `t1` comes from the next
+  non-`USER_INPUT` step's `created_at` (or bounded file `mtime` at EOF); never stretch an
+  `end_turn` call across later `USER_INPUT` wait time. `input_tokens` is already uncached
+  input alongside `cache_read_tokens`. Older sessions without token counters stay on the
+  timeline as unmetered calls.
+- Tool calls have no ids; subsequent `GENERIC` / `VIEW_FILE` / `RUN_COMMAND` /
+  `LIST_DIRECTORY` / `CODE_ACTION` steps pair FIFO and carry `Created At:` / `Completed At:`
+  headers. `CHECKPOINT` steps are compactions. Sibling subagent transcripts are linked by
+  UUID in `invoke_subagent` results.
+
 herdr: newline-delimited JSON over `~/.config/herdr/herdr.sock` (or `$HERDR_SOCKET_PATH`);
 `{"id":..,"method":"agent.list","params":{}}` returns each pane's agent, status
 (`working|blocked|done|idle|unknown`) and `agent_session.value`, the agent's own session

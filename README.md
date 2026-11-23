@@ -249,8 +249,9 @@ tokenograph graph latest -o session.csv       # session.nodes.csv + session.edge
 |---|---|---|
 | Claude Code | native | nothing to do; transcripts are read from `~/.claude/projects` |
 | Codex CLI | native | nothing to do; rollouts are read from `~/.codex/sessions` (or `$CODEX_HOME/sessions`) |
+| Antigravity (`agy`) | native | nothing to do; transcripts are read from `~/.gemini/antigravity*/brain/*/.system_generated/logs/` (or `$AGY_HOME`) |
 | pi | native | nothing to do; sessions are read from `~/.pi/agent/sessions` |
-| herdr | fleet join | its harness integrations report each pane's own session id; `tokenograph fleet` joins Claude Code, Codex CLI and pi rows on that id and shows herdr's status next to its own |
+| herdr | fleet join | its harness integrations report each pane's own session id; `tokenograph fleet` joins Claude Code, Codex CLI, Antigravity and pi rows on that id and shows herdr's status next to its own |
 | OpenCode, Gemini CLI, Cursor, aider | not yet | each writes a session log; see "Adding an adapter" |
 | llama.cpp, SGLang, vLLM servers | not yet | the server's per-request timings would make tg/s and pp/s measured instead of estimated; an adapter over the server log or a logging proxy is the path |
 
@@ -271,6 +272,13 @@ What each format records decides what can be measured:
   timing. So for pi the prefill split is a latency fit and the system prompt appears
   under "tool schemas & unmeasured". pi's recorded cost is shown next to the estimate;
   on pi's fixtures they agree to the cent.
+- **Antigravity (`agy`)** writes step entries (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`,
+  `CHECKPOINT`) under `brain/<id>/.system_generated/logs/transcript.jsonl` alongside an
+  untruncated `transcript_full.jsonl`. `TranscriptReader` prefers `transcript_full.jsonl`
+  so large tool results are measured at full length, pairs tool calls FIFO with their
+  result steps (`Created At` / `Completed At` headers), treats `CHECKPOINT` as compaction,
+  merges sibling subagent transcripts from `invoke_subagent`, and leaves legacy unmetered
+  steps out of token and ledger totals.
 
 **Adding an adapter.** Write a `_scan_<name>(entries, sub, ctx, stream)` in
 `tokenograph/__init__.py` that fills the same `ctx` the existing scanners fill:

@@ -127,6 +127,7 @@ class CodexAdapterTests(unittest.TestCase):
             os.environ["CODEX_HOME"] = str(root / "codex")
             os.environ["CLAUDE_CONFIG_DIR"] = str(root / "no-claude")
             os.environ["PI_CODING_AGENT_DIR"] = str(root / "no-pi")
+            os.environ["AGY_HOME"] = str(root / "no-agy")
             try:
                 sessions = tokenograph.iter_sessions()
                 resolved = tokenograph.resolve_session("11111111")
@@ -397,6 +398,7 @@ class CodexAdapterTests(unittest.TestCase):
             os.environ["CODEX_HOME"] = str(root / "codex")
             os.environ["CLAUDE_CONFIG_DIR"] = str(root / "no-claude")
             os.environ["PI_CODING_AGENT_DIR"] = str(root / "no-pi")
+            os.environ["AGY_HOME"] = str(root / "no-agy")
             os.environ["XDG_CONFIG_HOME"] = str(root / "no-herdr")
             os.environ.pop("HERDR_SOCKET_PATH", None)
             try:
