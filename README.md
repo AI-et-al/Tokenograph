@@ -3,9 +3,9 @@
 Tokenograph reads the transcript a coding agent writes while it works and turns it into
 one page of numbers you can act on: how fast the model ran, where the wall-clock time
 went, what the session cost, what is in the context window right now, and when the
-prompt cache was lost and rebuilt. It reads Claude Code transcripts, Codex CLI rollouts
-and pi session files. Python standard library only, no build step, and analysis never
-calls a model or an API.
+prompt cache was lost and rebuilt. It reads Claude Code transcripts, Codex CLI rollouts,
+Antigravity (`agy`) transcripts and pi session files. Python standard library only, no
+build step, and analysis never calls a model or an API.
 
 ![Tokenograph panel for a synthetic 16-hour run: stats row, activity timeline and context ledger](examples/sample-panel.png)
 
@@ -14,8 +14,8 @@ It started as a clean-room equivalent of the run-stats panel Han Xiao posted for
 
 **Development beta, 2026-09-11.** The session panel, live terminal telemetry, tool
 details and the opt-in Starship summary are in use in our own sessions. This is a source
-checkpoint, not a package release. The screenshot above is a synthetic run; a walkthrough
-of a real session will follow once one is chosen.
+checkpoint, not a package release. The screenshot above is a synthetic run;
+[A real session](#a-real-session) reads the panel for a real one.
 
 Agents starting a session in this folder: read `AGENTS.md` first. The evidence behind
 every claim below is in `docs/field-notes.md`.
@@ -26,6 +26,7 @@ every claim below is in `docs/field-notes.md`.
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Words used on the page](#words-used-on-the-page)
+- [A real session](#a-real-session)
 - [Starship prompt integration](#starship-prompt-integration)
 - [Terminal viewer](#terminal-viewer)
 - [Command reference](#command-reference)
@@ -45,8 +46,8 @@ every claim below is in `docs/field-notes.md`.
 
 - **Python 3.8 or newer.** Nothing else is needed for the panel, the fleet view, and the
   JSON and graph exports.
-- **A session from a supported agent** on this machine: Claude Code, Codex CLI or pi.
-  Tokenograph reads their local transcript files.
+- **A session from a supported agent** on this machine: Claude Code, Codex CLI,
+  Antigravity (`agy`) or pi. Tokenograph reads their local transcript files.
 - **Optional extras.** [Starship](https://starship.rs) and zsh for the prompt summary.
   Node.js 20 or newer for the terminal viewer. [herdr](https://github.com/ogulcancelik/herdr)
   for agent states in the fleet view.
@@ -78,9 +79,9 @@ tokenograph json latest --pretty          # the computed numbers, for scripts an
 ```
 
 Wherever a command takes a session, `latest`, a session id prefix, a directory, or a path
-to a `.jsonl` file all work. The format is detected from the file; `--format claude|codex|pi`
-forces it. Subagent transcripts stored next to a Claude Code session are merged in
-(`--no-subagents` to skip them).
+to a `.jsonl` file all work. The format is detected from the file;
+`--format claude|codex|pi|agy` forces it. Subagent transcripts stored next to a Claude
+Code session are merged in (`--no-subagents` to skip them).
 
 **Reading the panel.** Values marked `~` are estimates; everything else is measured from
 the transcript. Hover a label in the stats row for its definition. In the Context card,
@@ -116,6 +117,79 @@ enough to read the panel.
   category has cost over the session.
 - **`~`.** An estimate. Values without it are measured.
 
+## A real session
+
+The screenshot at the top of this page is a synthetic run. This section reads the panel
+for a real one: the Claude Code conversation that built
+[ghostty-blackhole-instrument](https://github.com/AI-et-al/ghostty-blackhole-instrument),
+a terminal shader driven by Tokenograph's numbers. The conversation began on 16 November
+2026, sat idle for two hours during a usage limit, and got its last reply six days later.
+
+```sh
+tokenograph build <session> --title "Building the Ghostty black hole instrument" -o panel.html
+```
+
+The two pictures are crops of that page. They leave out the header and the footer, which
+print the working directory and the transcript path, and the activity timeline, which is
+a thin sliver of work followed by six days of nothing.
+
+![The Stats card for the real session](examples/real-session-stats.png)
+
+**Stats.**
+
+- **The work took under an hour.** Wall clock is 149h28m and 148h30m of it is idle.
+  Prefill, reasoning, generation and tools add up to 58 minutes, across 24 laps, 177 model
+  calls and 270 tool calls.
+- **Almost every token was a cache read.** Of 67.3M tokens, 65.1M were served from cache
+  and 1.9M were computed. The model wrote 306k.
+- **The output is 13% of the bill.** Of about $118.03, cache reads are $65.08, cache
+  writes $37.64 and output $15.30. Uncached input is under one cent. These are API
+  list-price equivalents, not what a subscription charged.
+
+The dollars come from the built-in table's `claude-fable-5` row. The table has no row for
+this session's `claude-fable-5-2`, and that row is the nearest name match; pass `--price`
+if you know better rates.
+
+![The Context card for the real session: the window chart, the two ledger tables, re-sent history, cache rebuilds and tool loading](examples/real-session-context.png)
+
+**Context.** The window grew to 591k tokens, 59% of 1M. The three red marks above the chart
+are the cache rebuilds.
+
+- **What is in the window.** Tool inputs are the largest category at 190k tokens (19.0%).
+  The session made 51 `Edit` and 19 `Write` calls and was never compacted, so every file
+  it wrote is still being sent. Tool results are 115k. Everything the human typed in 24
+  prompts is 2.1k tokens, 0.2% of the window.
+- **What each category cost.** Tool inputs $27.12, tool schemas and unmeasured $26.10,
+  tool results $21.47, injected reminders and listings $10.79.
+- **Re-sent history.** 65% of the window (385k tokens) entered more than 20 requests ago
+  and is still sent with every request. Over the session that content was re-sent 37.7M
+  token-times, about $52.25 at cache-read prices.
+
+**Cache rebuilds.** Three, costing about $26.56 between them, 22.5% of the bill.
+
+| When | Recomputed | Cause, in Tokenograph's words | Extra cost |
+|---|---|---|---|
+| 16 Nov, 11:43:59, request 27 | 174k | unknown (prefix changed: tool set, system prompt, or history edit) | ~$3.30 |
+| 16 Nov, 16:48:39, request 171 | 575k | cache expired after 2h05m idle (TTL 1h00m) | ~$11.49 |
+| 22 Nov, 16:57:58, request 176 | 588k | cache expired after 144h07m idle (TTL 1h00m) | ~$11.77 |
+
+- **The two expiries are the expensive ones.** The cache lives for an hour. The prompt
+  that came back after the usage limit, and the three-word "Yes, it's back" six days later,
+  each paid for the whole window again.
+- **The first has no named cause, but the tool-loading table has a lead.** Request 26 ran
+  a `ToolSearch` that loaded 27 computer-use tool schemas at once, about 38k tokens, and
+  request 27 was the first to carry them. Tokenograph does not make that link itself, and
+  the session's four other schema loads rebuilt nothing, so treat it as a lead.
+
+**Tool loading.** 1,000 tools were deferred behind a 1.1k-token name list. Five
+`ToolSearch` calls loaded 31 of them and 969 were never loaded. Keeping those out of the
+prompt saved 24.3M effective tokens, and loading the 31 on demand saved another 96k.
+Three of the loads took a round trip of their own; the one for `WebSearch` cost 10.6k
+tokens and 1m03s.
+
+The [ghostty-blackhole-instrument README](https://github.com/AI-et-al/ghostty-blackhole-instrument#a-real-session)
+replays the same conversation as pictures of the black hole, with the prompts quoted.
+
 ## Starship prompt integration
 
 Keep session usage visible **above the prompt you type into**. The optional Starship
@@ -137,7 +211,7 @@ their `~`; unavailable usage or pricing is labelled rather than shown as zero.
    tg-on a1b2c3d4
    ```
 
-   `tg-on latest` picks the newest transcript across Claude Code, Codex and pi once, when
+   `tg-on latest` picks the newest transcript across every supported agent once, when
    you run it; it does not follow whichever terminal or project you move to. A transcript
    path also works. Run `tg-on` again with another id to switch, and `tg-off` to stop.
 
@@ -168,9 +242,10 @@ companion. It is read-only, and it is not the native Codex input UI.
 ## Command reference
 
 **Find sessions.** Claude Code writes to `~/.claude/projects/<project>/<session>.jsonl`,
-Codex CLI to `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, and pi to
-`~/.pi/agent/sessions/<cwd>/<stamp>_<id>.jsonl`. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
-`PI_CODING_AGENT_DIR` are honoured.
+Codex CLI to `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, Antigravity to
+`~/.gemini/antigravity*/brain/<id>/.system_generated/logs/`, and pi to
+`~/.pi/agent/sessions/<cwd>/<stamp>_<id>.jsonl`. `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+`AGY_HOME` and `PI_CODING_AGENT_DIR` are honoured.
 
 ```sh
 tokenograph list                # newest first: time, size, agent, id prefix, project, first prompt
@@ -228,7 +303,7 @@ tokenograph graph latest -o session.csv       # session.nodes.csv + session.edge
 | `--title T` | panel title; default is the first prompt, or the adapter's session name |
 | `--context-window N` | window size for the fill ring; default 200k, or 1M once a request exceeds 200k |
 | `--price IN,OUT[,READ,W5M,W1H]` | $/M tokens and cache multipliers, overriding the built-in dated table |
-| `--format claude\|codex\|pi` | force the adapter instead of detecting it |
+| `--format claude\|codex\|pi\|agy` | force the adapter instead of detecting it |
 | `--no-subagents` | ignore subagent transcripts stored beside a Claude Code session |
 | `--port`, `--host`, `--interval` | serve options; interval is the browser poll in seconds |
 
@@ -431,11 +506,11 @@ shows which tools were loaded solo, at which request, and how many requests re-s
 
 ## Fleet and herdr
 
-`tokenograph fleet` lists every Claude Code, Codex CLI and pi session on the machine with a
-state in [herdr](https://github.com/ogulcancelik/herdr)'s vocabulary, derived from the
-transcript tail: **working** (producing or running a tool), **blocked** (a tool call has
-waited more than 20 s for its result, usually a permission prompt or a question), **done**
-(the turn ended and nobody has prompted since), **idle**. Each row shows laps, wall clock,
+`tokenograph fleet` lists every Claude Code, Codex CLI, Antigravity and pi session on the
+machine with a state in [herdr](https://github.com/ogulcancelik/herdr)'s vocabulary,
+derived from the transcript tail: **working** (producing or running a tool), **blocked**
+(a tool call has waited more than 20 s for its result, usually a permission prompt or a
+question), **done** (the turn ended and nobody has prompted since), **idle**. Each row shows laps, wall clock,
 context fill, computed and cached tokens, output, estimated cost and last activity; in
 `--serve` mode the rows link to live per-session panels.
 
@@ -508,7 +583,7 @@ including exact token calibration and measured server timings, remain in
 `tokenograph json` emits what the page renders:
 
 ```text
-meta    title, agent (claude-code | codex | pi), adapter labels, session id, models, cwd, branch, estimates used
+meta    title, agent (claude-code | codex | agy | pi), adapter labels, session id, models, cwd, branch, estimates used
 base    session start (epoch seconds); all times below are relative to it
 stats   tg_s, pp_s, laps, avg_lap_s, time{...}, tokens{...}, context{...}, counts{...},
         cost{total,input,output,cache_read,cache_write,pricing} or null, cost_reported (pi)
@@ -535,7 +610,7 @@ same stats plus `state`, `herdr` (status, pane, workspace, name) and `age_s`.
 ## Files
 
 ```text
-tokenograph/__init__.py        adapters (Claude Code, Codex CLI, pi), metrics, ledger, graph, fleet, CLI
+tokenograph/__init__.py        adapters (Claude Code, Codex CLI, Antigravity, pi), metrics, ledger, graph, fleet, CLI
 tokenograph/panel.html         the session page; build inlines the data into it
 tokenograph/fleet.html         the fleet page
 tokenograph/live.py            read-only JSON telemetry stream for terminal frontends
