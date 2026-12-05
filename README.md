@@ -155,15 +155,19 @@ if you know better rates.
 **Context.** The window grew to 591k tokens, 59% of 1M. The three red marks above the chart
 are the cache rebuilds.
 
-- **What is in the window.** Tool inputs are the largest category at 190k tokens (19.0%).
-  The session made 51 `Edit` and 19 `Write` calls and was never compacted, so every file
-  it wrote is still being sent. Tool results are 115k. Everything the human typed in 24
-  prompts is 2.1k tokens, 0.2% of the window.
+- **What is in the window.** Tool inputs are the largest category at 190k tokens, 32% of
+  the 591k in the window. (The panel's WINDOW column measures against the 1M the window
+  can hold, so it shows 19.0%.) The session made 51 `Edit` and 19 `Write` calls and was
+  never compacted, so every file it wrote is still being sent. Tool results are 115k.
+  Everything the human typed in 24 prompts is 2.1k tokens, 0.4% of the 591k.
 - **What each category cost.** Tool inputs $27.12, tool schemas and unmeasured $26.10,
   tool results $21.47, injected reminders and listings $10.79.
-- **Re-sent history.** 65% of the window (385k tokens) entered more than 20 requests ago
-  and is still sent with every request. Over the session that content was re-sent 37.7M
-  token-times, about $52.25 at cache-read prices.
+- **Re-sent history.** 65% of the 591k (385k tokens) entered more than 20 requests ago and
+  is still sent with every request. Over the session that content was re-sent 37.7M
+  token-times, about $52.25. Requests that hit the cache are charged at the cache-read
+  price. Requests that read nothing from cache, here the two that found it expired, are
+  charged at the full recompute price, which is why the total is above 37.7M tokens at
+  the read price. The panel's own label for the figure says "at cache-read prices".
 
 **Cache rebuilds.** Three, costing about $26.56 between them, 22.5% of the bill.
 
