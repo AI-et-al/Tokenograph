@@ -52,7 +52,9 @@ LICENSE                   MIT, the owner's choice on 2026-09-11
   fit; the residual is reported as "tool schemas & unmeasured", floored by the tool block
   inferred from cache retention.
 - **Nothing from a real transcript is committed.** Tests use synthetic or hand-built
-  data. Transcripts contain commands, file contents and sometimes secrets.
+  data. Transcripts contain commands, file contents and sometimes secrets. The one
+  exception is the README's "A real session" walkthrough, recorded under "Product
+  direction" below; it does not extend to transcripts, fixtures or exports.
 - **Adapters are auto-detected**, format forced with `--format`. Adding an adapter means a
   `_scan_<name>` that fills the same `ctx` structure; everything downstream is shared.
 
@@ -195,3 +197,13 @@ On 2026-09-11 the owner approved pushing the completed source as a development b
 checkpoint, including the Starship summary and optional Tokenograph terminal viewer.
 This does not request a package release, license change, or promotion. Keep the synthetic
 README image until a more representative session is selected for a later walkthrough.
+
+On 2026-12-05 the owner approved an exception for the README's "A real session"
+walkthrough (PR #1), which draws on a real transcript: the Claude Code conversation that
+built ghostty-blackhole-instrument. The exception covers that section's numbers and rebuild
+causes and the two crops `examples/real-session-stats.png` and
+`examples/real-session-context.png`, which leave out the panel's header and footer (they
+print the working directory and transcript path). It covers nothing else: no transcript,
+no test fixture and no unscrubbed HTML, JSON or graph export from a real session. The
+synthetic image stays at the top of the README; the walkthrough sits beside it and does
+not replace it.
