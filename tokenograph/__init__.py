@@ -2665,7 +2665,11 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
             counts[c.get("model") or ""] += c["_in"] + c["_cc"] + c["_cr"] + c["_out"]
         primary_model = max(counts, key=counts.get)
     pricing = pricing_for(primary_model, price)
-    per_call_pricing = [pricing_for(c.get("model"), price) for c in metered_models]
+    # A call with no usage bills nothing, so it needs no price: Claude Code writes its own
+    # replies ("No response requested.") as model <synthetic> with zero usage.
+    priced_calls = [(c, pricing_for(c.get("model"), price)) for c in metered_models
+                    if c["_in"] + c["_cc"] + c["_cr"] + c["_out"] > 0]
+    per_call_pricing = [p for _, p in priced_calls]
     if pricing and any(p is None for p in per_call_pricing):
         pricing = None
     cost = None
@@ -2685,7 +2689,7 @@ def analyze(main_entries, sub_streams=(), *, title=None, context_window=None, li
                                  "source_url": pr_[6]})
         c_in = c_out = c_read = c_write = 0.0
         long_context_requests = 0
-        for c, pr_ in zip(metered_models, per_call_pricing):
+        for c, pr_ in priced_calls:
             pi_, po_, rd_, w5_, w1_ = pr_[:5]
             long_context = pr_[7] in OPENAI_LONG_CONTEXT_MODELS \
                 and c["_in"] + c["_cc"] + c["_cr"] > OPENAI_LONG_CONTEXT_THRESHOLD
