@@ -159,6 +159,31 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(d["stats"]["cost"]["pricing"]["source"], "--price")
         self.assertAlmostEqual(d["stats"]["cost"]["output"], 590 * 20 / 1e6, places=9)
 
+    def harness_notice(self, ts, model="<synthetic>", out=0):
+        """An assistant entry in the shape Claude Code writes when it answers for the model
+        ("No response requested."): model <synthetic>, zero usage, not flagged as an API error."""
+        return {"sessionId": "s", "cwd": "/w", "type": "assistant", "timestamp": iso(ts), "isApiErrorMessage": False,
+                "message": {
+                    "id": "notice", "role": "assistant", "model": model, "stop_reason": "stop_sequence",
+                    "content": [{"type": "text", "text": "No response requested."}],
+                    "usage": {"input_tokens": 0, "output_tokens": out, "cache_creation_input_tokens": 0,
+                              "cache_read_input_tokens": 0}}}
+
+    def test_zero_usage_harness_notice_does_not_blank_the_cost(self):
+        priced = tokenograph.analyze(self.transcript(), source="mem")["stats"]["cost"]
+        self.assertIsNotNone(priced)
+        e = self.transcript()
+        e.append(self.harness_notice(1_765_000_800.0))
+        cost = tokenograph.analyze(e, source="mem")["stats"]["cost"]
+        self.assertIsNotNone(cost)
+        self.assertAlmostEqual(cost["total"], priced["total"], places=9)
+        self.assertEqual([r["model"] for r in cost["pricing"]["rows"]], [r["model"] for r in priced["pricing"]["rows"]])
+
+    def test_unpriced_call_with_usage_still_blanks_the_cost(self):
+        e = self.transcript()
+        e.append(self.harness_notice(1_765_000_800.0, model="mystery-model", out=5))
+        self.assertIsNone(tokenograph.analyze(e, source="mem")["stats"]["cost"])
+
 
 class ImageTests(unittest.TestCase):
     def test_png_dims_and_tokens(self):
